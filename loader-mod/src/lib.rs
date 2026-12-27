@@ -12,6 +12,8 @@
 //! - Cars can drive on roads that a pack adds ([`roads`]), with a `junctions.json` its traffic lights work ([`junctions`]), and
 //!   with a `graph.json` the police find their way there ([`graph`]).
 //! - With a `minimap.json`, the map and the minimap show land that a pack adds ([`minimap`]).
+//! - With a `blips.json`, the map can show icons that a pack adds ([`blips`]).
+//! - The game finds the story's texts by their label ([`texts`]).
 //! - With a `navmesh.json`, people can walk on land that a pack adds ([`navmesh`]).
 //! - With the story pack in the game's `pack` folder, story mode starts that pack's script instead of the game's ([`story`]).
 //!
@@ -24,6 +26,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use pengvin_mod::hooks::Regs;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 
+mod blips;
 mod doorway;
 mod files;
 mod graph;
@@ -33,6 +36,7 @@ mod minimap;
 mod navmesh;
 mod roads;
 mod story;
+mod texts;
 mod water;
 
 use doorway::Doorway;
@@ -185,7 +189,8 @@ impl NativeMod for AddonPacks {
             Ok(None) => {}
             Err(problem) => host.log(LogLevel::Warn, &problem),
         }
-        for problem in [graph::read(host.mod_dir()), navmesh::read(host.mod_dir()), minimap::read(host.mod_dir())].into_iter().filter_map(Result::err) {
+        let files = [graph::read, navmesh::read, minimap::read, blips::read, story::read].map(|read| read(host.mod_dir()));
+        for problem in files.into_iter().filter_map(Result::err) {
             host.log(LogLevel::Warn, &problem);
         }
         let (base, hooks) = (host.title_base(), host.hooks());
@@ -205,6 +210,8 @@ impl NativeMod for AddonPacks {
                 && hooks.stage_call(
                     base + minimap::READ_BUILDINGS_CALL, base + minimap::READ_BUILDINGS, Some(minimap::before_buildings), Some(minimap::after_buildings), 0, None, false,
                 )
+                && (!blips::is_wanted() || hooks.stage_entry(base + blips::FIND, &blips::FIND_BYTES, None, Some(blips::find_ours), 0, None))
+                && (!blips::is_wanted() || hooks.stage_entry(base + blips::ADD_PICTURE, &blips::ADD_PICTURE_BYTES, Some(blips::keep_colours), None, 0, None))
                 && hooks.stage_call(base + minimap::OPEN_CALL, base + minimap::OPEN, Some(minimap::before_open), None, 0, None, false)
                 && hooks.stage_call(base + water::PREPARE_CALL, base + water::PREPARE, Some(water::change), None, 0, None, false)
                 && hooks.stage_call(
@@ -226,6 +233,7 @@ impl NativeMod for AddonPacks {
         if !player_ready {
             return;
         }
+        texts::keep_searched(&self.host);
         let frame = self.frames.fetch_add(1, Ordering::Relaxed);
         if frame % FRAMES_BETWEEN_DOORWAY_CHECKS == 0 {
             for (interior, doorway) in &self.interiors {

@@ -2,14 +2,19 @@
 //! as the main script of story mode, and `Story000` never starts. Without the pack nothing changes.
 //!
 //! The game picks the main script by name (sub_1429DE7A0) once the level and its packs are loaded. If ours is not there, the game's stays.
+//!
+//! The file `scripts.json` in the mod's folder, made by vi-vicecity's build.sh, has the libraries that each script of the pack needs. The game reads
+//! them from the pack's archive once, and loses them when a game is started or loaded again; it then crashes as it links the script (sub_143E09470).
 
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pengvin_mod::hooks::Regs;
 use pengvin_mod::{Host, LogLevel};
+use serde::Deserialize;
 
-use crate::HOST;
+use crate::{HOST, interior};
 
 /// The pack, and the script in it.
 pub const NAME: &str = "vicecity";
@@ -54,8 +59,54 @@ struct Names {
     count: u16,
 }
 
-/// The libraries of our script, as the game read them from its archive at the first start.
-static LIBRARIES: OnceLock<Vec<u32>> = OnceLock::new();
+const FILE: &str = "scripts.json";
+const MOST_SCRIPTS: usize = 256;
+/// Of one script.
+const MOST_LIBRARIES: usize = 64;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    scripts: Vec<Script>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Script {
+    name: String,
+    /// Their names' hashes, in the script's own order.
+    libraries: Vec<u32>,
+}
+
+/// The pack's scripts.
+static SCRIPTS: OnceLock<Vec<Script>> = OnceLock::new();
+
+fn checked(file: File) -> Result<Vec<Script>, String> {
+    if file.scripts.len() > MOST_SCRIPTS {
+        return Err(format!("{} scripts; at most {MOST_SCRIPTS}", file.scripts.len()));
+    }
+    if let Some(script) = file.scripts.iter().find(|script| script.libraries.is_empty() || script.libraries.len() > MOST_LIBRARIES) {
+        return Err(format!("{} has {} libraries; 1 to {MOST_LIBRARIES} can be", script.name, script.libraries.len()));
+    }
+    if !file.scripts.iter().any(|script| script.name == NAME) {
+        return Err(format!("{NAME} is not in it"));
+    }
+    Ok(file.scripts)
+}
+
+/// Keeps the mod's file of the scripts, if there is one.
+pub fn read(mod_dir: &str) -> Result<(), String> {
+    let path = Path::new(mod_dir).join(FILE);
+    if !path.exists() {
+        return Ok(());
+    }
+    let scripts = interior::read_text(&path)
+        .and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()))
+        .and_then(checked)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let _ = SCRIPTS.set(scripts);
+    Ok(())
+}
 
 /// The game's script threads: pointers to them, and how many there are.
 const THREADS: usize = 0x9DF_7858;
@@ -68,7 +119,7 @@ const THREAD_NUMBER: usize = 840;
 static LAST_SEEN: AtomicU32 = AtomicU32::new(0);
 
 /// The game's 32-bit hash of a lower-case name.
-fn joaat(name: &str) -> u32 {
+pub fn joaat(name: &str) -> u32 {
     let mut hash = 0u32;
     for byte in name.bytes() {
         hash = hash.wrapping_add(u32::from(byte));
@@ -129,27 +180,25 @@ unsafe fn listed_needs(base: usize, slot: usize) -> Vec<u32> {
     }
 }
 
-/// Puts the list back that the game loses at New Game: without its libraries it crashes as it links the script (sub_143E09470).
-/// Says whether there is a list.
-unsafe fn restore_needs(host: &Host, slot: usize) -> bool {
-    let base = host.title_base();
-    // SAFETY: the store exists; the signature of the title function at this address in 1.0.2.1.
+/// Gives a script its list of libraries if the game has none. Says whether the list is there and right.
+unsafe fn restore_needs(host: &Host, script: &Script) -> bool {
+    let (base, name) = (host.title_base(), &script.name);
+    // SAFETY: the script store exists; the signature of the title function at this address in 1.0.2.1.
     unsafe {
-        let listed = listed_needs(base, slot);
-        if !listed.is_empty() {
-            host.log(LogLevel::Info, &format!("story: the game lists {} libraries for {NAME}", listed.len()));
-            LIBRARIES.get_or_init(|| listed);
-            return true;
-        }
-        let Some(first) = LIBRARIES.get() else {
-            host.log(LogLevel::Error, &format!("story: no libraries are known for {NAME}, so it can't run"));
+        let Some(slot) = slot_of(base, joaat(name)) else {
+            host.log(LogLevel::Error, &format!("story: the game does not know the script {name}"));
             return false;
         };
-        let set_needs: SetNeeds = std::mem::transmute(base + SET_NEEDS);
-        set_needs(slot as u32, &Names { first: first.as_ptr(), count: first.len() as u16 });
-        let now = listed_needs(base, slot);
-        host.log(LogLevel::Info, &format!("story: the game lost the libraries of {NAME}; put back {} of {}", now.len(), first.len()));
-        now == *first
+        if listed_needs(base, slot).is_empty() {
+            let set_needs: SetNeeds = std::mem::transmute(base + SET_NEEDS);
+            set_needs(slot as u32, &Names { first: script.libraries.as_ptr(), count: script.libraries.len() as u16 });
+            host.log(LogLevel::Info, &format!("story: the game had lost the libraries of {name}; put back {}", script.libraries.len()));
+        }
+        let is_right = listed_needs(base, slot) == script.libraries;
+        if !is_right {
+            host.log(LogLevel::Error, &format!("story: the libraries of {name} are not those in {FILE}; is the file of another build?"));
+        }
+        is_right
     }
 }
 
@@ -164,9 +213,17 @@ pub unsafe extern "C" fn choose_ours(_user: usize, _regs: *mut Regs) {
     }
     let ours = joaat(NAME);
     // SAFETY: the script store exists: the caller looks the main script up in it next.
-    let Some(slot) = (unsafe { slot_of(base, ours) }) else { return };
-    // SAFETY: as above, before the game asks for the script.
-    if !unsafe { restore_needs(host, slot) } {
+    if unsafe { slot_of(base, ours) }.is_none() {
+        return;
+    }
+    let Some(scripts) = SCRIPTS.get() else {
+        host.log(LogLevel::Error, &format!("story: without {FILE} the pack's scripts can't run"));
+        return;
+    };
+    // SAFETY: as above, before the game asks for any of them.
+    let ready: Vec<&str> = scripts.iter().filter(|script| unsafe { restore_needs(host, script) }).map(|script| script.name.as_str()).collect();
+    host.log(LogLevel::Info, &format!("story: {} of {} scripts have their libraries", ready.len(), scripts.len()));
+    if !ready.contains(&NAME) {
         return;
     }
     // SAFETY: as above.
@@ -207,5 +264,16 @@ mod tests {
     #[test]
     fn names_hash_as_the_game_hashes_them() {
         assert_eq!(joaat("story000"), STOCK_STORY);
+    }
+
+    fn file(text: &str) -> Result<Vec<Script>, String> {
+        checked(serde_json::from_str(text).map_err(|error| error.to_string())?)
+    }
+
+    #[test]
+    fn a_file_needs_the_main_script_and_libraries_for_each() {
+        assert!(file(r#"{"scripts": [{"name": "vicecity", "libraries": [1]}, {"name": "vc_the_party", "libraries": [1, 2]}]}"#).is_ok_and(|scripts| scripts.len() == 2));
+        assert!(file(r#"{"scripts": [{"name": "vc_the_party", "libraries": [1]}]}"#).is_err());
+        assert!(file(r#"{"scripts": [{"name": "vicecity", "libraries": []}]}"#).is_err());
     }
 }
