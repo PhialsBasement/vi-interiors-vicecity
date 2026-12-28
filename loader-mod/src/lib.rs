@@ -15,6 +15,7 @@
 //! - With a `blips.json`, the map can show icons that a pack adds ([`blips`]).
 //! - The game finds the story's texts by their label ([`texts`]).
 //! - With a `navmesh.json`, people can walk on land that a pack adds ([`navmesh`]).
+//! - The radio-controlled helicopter flies by the number pad ([`toy_controls`]).
 //! - With the story pack in the game's `pack` folder, story mode starts that pack's script instead of the game's ([`story`]).
 //!
 //! In the world it logs whether the game registered each pack's interior.
@@ -37,6 +38,7 @@ mod navmesh;
 mod roads;
 mod story;
 mod texts;
+mod toy_controls;
 mod water;
 
 use doorway::Doorway;
@@ -177,7 +179,7 @@ impl NativeMod for AddonPacks {
             host.log(LogLevel::Warn, &problem);
         }
         let mut paths: Vec<CString> = interiors.iter().map(Interior::path).collect();
-        paths.extend([story::NAME, story::MAP, story::SCENES].map(pack_path));
+        paths.extend([story::NAME, story::MAP, story::SCENES, story::VEHICLES].map(pack_path));
         let _ = PACK_PATHS.set(paths);
         match water::read(host.mod_dir()) {
             Ok(Some(water)) => water::keep(water),
@@ -234,6 +236,7 @@ impl NativeMod for AddonPacks {
             return;
         }
         texts::keep_searched(&self.host);
+        toy_controls::tick(&self.host);
         let frame = self.frames.fetch_add(1, Ordering::Relaxed);
         if frame % FRAMES_BETWEEN_DOORWAY_CHECKS == 0 {
             for (interior, doorway) in &self.interiors {
