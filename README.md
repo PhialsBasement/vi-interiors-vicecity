@@ -1,5 +1,8 @@
 # vi-interiors
 
+This is [vi-interiors](https://github.com/PhialsBasement/vi-interiors) with the loader mod that [Vice City in GTA VI](https://github.com/PhialsBasement/vi-vicecity) needs. To play or build Vice City, go there: its
+`build_all.sh` gets this by itself. To make interiors, take vi-interiors.
+
 Makes buildings of Leonida enterable: add-on interiors for GTA VI (Xbox build 1.0.2.1) under PengVIn. The game loads them
 itself, with real doors and no loading screen. No stock file is replaced.
 
@@ -47,7 +50,7 @@ Needs [OpenVI](https://github.com/PhialsBasement/OpenVI) beside this folder (or 
 `tools/mapdump.c` writes new `levels.*.tsv` from the table folder that OpenVI's `rpf9_nested.py` makes, and
 `find_buildings.py` a new `buildings.tsv`. There is no tool here yet for `members.tsv`, the names and paths of all files.
 
-The mod builds against PengVIn's `pengvin-mod` crate: have PengVIn's source beside this folder, as `pengvin`.
+The mod builds against PengVIn's `pengvin-mod` crate, of which `loader-mod/vendor` has a copy, so PengVIn's source is not needed: `cd loader-mod && cargo build --release`.
 
 A copy cannot be rotated yet, and has no low-detail stand-in, so nothing shows in its place from far away.
 
